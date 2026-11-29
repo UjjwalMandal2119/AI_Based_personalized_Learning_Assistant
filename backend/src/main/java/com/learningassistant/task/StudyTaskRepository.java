@@ -28,6 +28,7 @@ public interface StudyTaskRepository extends JpaRepository<StudyTask, UUID> {
     List<StudyTask> findAllForGoalSmartOrder(@Param("goalId") UUID goalId, @Param("email") String email);
 
     @Query("SELECT task FROM StudyTask task " +
+            "JOIN FETCH task.learningGoal " +
             "WHERE task.learningGoal.student.email = :email " +
             "ORDER BY " + SMART_TASK_ORDER)
     List<StudyTask> findAllForStudentSmartOrder(@Param("email") String email);
