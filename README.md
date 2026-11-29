@@ -1,118 +1,141 @@
+<div align="center">
+
 # Disha AI — AI-Based Personalized Learning Assistant
 
-This project provides student registration/login, JWT-protected learning goals and study tasks, a personalized dashboard, and Gemini-generated lessons persisted in MySQL.
+Turn learning goals into a personalized study plan, track daily progress, and learn with structured AI-generated lessons.
 
-## Stack
+![Angular 21](https://img.shields.io/badge/Angular-21-DD0031?logo=angular&logoColor=white)
+![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F?logo=springboot&logoColor=white)
+![MySQL 8.4](https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white)
+![Google Gemini API](https://img.shields.io/badge/Google-Gemini%20API-8E75B2?logo=googlegemini&logoColor=white)
 
-- Angular 21, standalone components, TypeScript, and Angular's Vitest-based test runner
-- Java 21 / Spring Boot 3.5, Spring Security, BCrypt, and JWT
-- MySQL 8.4 with Flyway migrations
-- Gemini API `generateContent` with schema-constrained JSON output
-- Maven, Docker Compose, and GitHub Actions
+[Product](#what-it-does) · [Architecture & Security](#architecture--security) · [Screenshots](#visual-showcase) · [Quick Start](#quick-start) · [Verification](#end-to-end-verification) · [API](#lesson-api) · [Builds & Roadmap](#builds--roadmap)
 
-The workspace was scaffolded with the installed Node 24.14 / npm 11 / Angular CLI 21.2 toolchain. Java 25 is installed on the development machine; the Maven compiler targets Java 21 (`--release 21`), and the container/CI runtime uses Java 21. Install a Java 21 JDK if you need to run the packaged application locally using exactly the production runtime.
+</div>
 
-## Prerequisites
+## What It Does
 
-- Java 21 (Java 25 can compile this project with its Java 21 target)
-- Maven 3.9+
+- **Personalized dashboard and Today's Focus** — see learning goals, completion metrics, tasks due today, and upcoming study tasks.
+- **AI Learning Coach** — get recommendations based on learning goals and progress, and ask learning questions in the coach chat.
+- **Structured AI lessons** — generate, save, and revisit lessons with learning objectives, sections, worked examples, and key takeaways. Lesson content is persisted in MySQL.
+- **Account access** — email/password registration and login are implemented. Google OAuth 2.0 account linking is **not currently available**; see [Known Limitations](#known-limitations).
+- **Schema-constrained generation** — lesson requests use Gemini's `responseMimeType: application/json` with a response schema.
+
+## Architecture & Security
+
+The Angular application calls a Spring Boot REST API. The API scopes learner data to the authenticated student and persists application data in MySQL 8.4 using Flyway migrations. Ollama is configured as the primary AI provider, with Gemini available as a fallback.
+
+- `GEMINI_API_KEY` stays on the server and is sent to Google only in the `x-goog-api-key` request header; it is not exposed to Angular.
+- Generated lesson JSON is schema-constrained and validated before persistence. Provider rate limits map to HTTP 429, malformed output to HTTP 502, and unavailable provider/configuration to HTTP 503.
+- JWT authentication protects learner endpoints; learning-goal, task, and lesson data access is scoped to the authenticated student's email.
+- Google ID-token verification and account linking are not implemented in the current application. Do not treat Google OAuth as an available authentication method.
+
+## Visual Showcase
+
+| Personalized dashboard | Structured lesson |
+| --- | --- |
+| [![Dashboard screenshot](docs/img/dashboard.png)](docs/design/wireframes.md)<br>[`docs/img/dashboard.png`](docs/img/dashboard.png) | [![Lesson screenshot](docs/img/lesson-view.png)](docs/design/wireframes.md)<br>[`docs/img/lesson-view.png`](docs/img/lesson-view.png) |
+
+The screenshots are expected at those paths; each image links to the [product wireframes](docs/design/wireframes.md).
+
+## Quick Start
+
+### Prerequisites
+
+- Windows PowerShell, Java 21, and Maven 3.9+
 - Node.js 24 and npm 11
-- Docker Desktop with the Linux container engine running, plus Docker Compose
+- Docker Desktop with Docker Compose
 
-## Configure and start MySQL
+### Configure environment
 
-From the repository root in PowerShell:
+From the repository root:
 
 ```powershell
 Copy-Item .env.example .env
-```
-
-Edit `.env` and replace the password and JWT placeholder. Generate a base64 JWT secret of 32 random bytes with:
-
-```powershell
 [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 ```
 
-Copy the output into `JWT_SECRET` in `.env`. Do not commit `.env`.
+Copy the generated Base64 value into `JWT_SECRET` in `.env`. Replace the password placeholder. Do not commit `.env`.
 
-Create the `learning_assistant` database and a MySQL user with privileges on that database in your local MySQL installation. Set `DB_USERNAME`, `DB_PASSWORD`, and `DB_URL` in `.env` to match your local setup. Alternatively, start the Docker Compose MySQL service (published on port 3307 by default) and set `DB_URL=jdbc:mysql://localhost:3307/learning_assistant` when running the backend directly:
+| Variable | Example/default | Purpose |
+| --- | --- | --- |
+| `DB_URL` | `jdbc:mysql://localhost:3306/learning_assistant` | MySQL JDBC URL. For a host-run backend using the Compose database, set it to `jdbc:mysql://localhost:3307/learning_assistant`. |
+| `DB_USERNAME` | `root` | MySQL user; Compose requires this value. |
+| `DB_PASSWORD` | Replace the example placeholder | MySQL password; required by the backend and Compose. |
+| `JWT_SECRET` | Replace with a generated Base64 secret | Signing key for app JWTs; required. |
+| `GEMINI_API_KEY` | Replace with a Google AI Studio key | Server-side Gemini access, including Gemini fallback. |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model ID used by the backend. |
+| `GOOGLE_CLIENT_ID` | Not used by the current application | Reserved for a future Google OAuth implementation; setting it does not enable Google sign-in. |
+
+### Start MySQL and the backend
+
+Start the Compose MySQL 8.4 service:
 
 ```powershell
 docker compose up -d mysql
-# Or build and start the backend plus the Compose MySQL service
-docker compose up --build -d
-docker compose ps
 ```
 
-The Compose MySQL data is stored in the named `mysql_data` volume. Flyway creates the schema on the backend's first startup. Stop the services without removing data using `docker compose down`. `docker compose down -v` removes the Compose database volume and its data.
+Compose publishes MySQL on host port **3307** by default and stores database files in the named `mysql_data` volume. Set `DB_URL=jdbc:mysql://localhost:3307/learning_assistant` in `.env` before starting Spring Boot from the host. On backend startup, Flyway applies the MySQL migrations from `backend/src/main/resources/db/migration/mysql`.
 
-The application now uses the MySQL-specific Flyway migrations in `backend/src/main/resources/db/migration/mysql`. The original PostgreSQL migrations are retained for history, but changing the database URL does not move existing PostgreSQL data; back up and migrate existing data separately before switching an installation.
-
-## Run the backend locally
-
-With MySQL running and the database/user created, start Spring Boot from the repository root or `backend` directory:
+Run the backend from the repository root:
 
 ```powershell
 mvn -f backend\pom.xml spring-boot:run
 ```
 
-Spring Boot imports the ignored repository `.env` file from either working directory. Alternatively, set `DB_PASSWORD` and `JWT_SECRET` as environment variables in the current PowerShell process; both are required and have no insecure defaults.
+The API is available at `http://localhost:8080`; Swagger UI is at `http://localhost:8080/swagger-ui.html`.
 
-The API runs at `http://localhost:8080`. OpenAPI documentation is available at `http://localhost:8080/swagger-ui.html`.
+### Start the frontend
 
-## Configure Gemini lesson generation
-
-Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey) and set `GEMINI_API_KEY` in the untracked `.env` file. The backend passes it only in the `x-goog-api-key` request header; it is never sent to Angular or returned by the API. The default model is [`gemini-3.8-flash`](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash), whose current model documentation lists structured output support. The integration follows Google's [GenerateContent REST API](https://ai.google.dev/api/generate-content) and [structured output guide](https://ai.google.dev/gemini-api/docs/structured-output). Override the model with `GEMINI_MODEL` only with a model ID supported by your Gemini API key. Backend connection/response timeout defaults are 5 seconds and 60 seconds.
-
-The backend uses Google's REST `models.generateContent` endpoint with `responseMimeType: application/json` and a response schema, then validates every generated field before persisting it. Provider rate limits return HTTP 429; malformed provider output returns HTTP 502; unavailable provider/configuration returns HTTP 503. No generated raw text is accepted by the UI.
-
-## Run the frontend locally
-
-In a second PowerShell terminal:
+In a second PowerShell 7+ terminal:
 
 ```powershell
 Set-Location frontend
-npm ci
-npm start
+npm ci && npm start
 ```
 
-Open `http://localhost:4200`. The frontend API URL is configured in `frontend/src/environments/environment.ts`; production builds use `environment.prod.ts`.
+Open `http://localhost:4200`. The development API URL is configured in `frontend/src/environments/environment.ts`.
 
-## Configure Google sign-in
+<details>
+<summary>Google OAuth 2.0 setup (preparatory; sign-in is not implemented)</summary>
 
-Email/password registration and login remain available. To enable Google sign-in, create an OAuth 2.0 **Web application** client in Google Cloud Console. Add `http://localhost:4200` as an authorized JavaScript origin for local development. Set its client ID (not a client secret) as `GOOGLE_CLIENT_ID` in `.env` and as `googleClientId` in `frontend/src/environments/environment.ts`. For deployment, add the deployed frontend origin to Google's authorized origins, set the same ID in the backend's `GOOGLE_CLIENT_ID` runtime environment, and configure `frontend/src/environments/environment.prod.ts` before building.
+The current frontend and backend only support email/password authentication. There is no Google sign-in button, ID-token endpoint, token verification, or account-linking flow; configuring a Google client ID alone will not enable Google login.
 
-The frontend sends Google's ID token to the backend, which verifies its signature, issuer, audience, expiry, and verified email before issuing the app's own JWT. Google credentials are not stored in the browser or database; the database stores Google's stable subject identifier. When a Google email matches an existing email/password account, sign in with the password first and use **Account sign-in** on the dashboard to link the Google identity. Google accounts cannot be linked across different email addresses. The Google client ID is public configuration; never put a Google client secret in the frontend.
+For a future implementation, create an OAuth 2.0 **Web application** client in Google Cloud Console and add `http://localhost:4200` as an authorized JavaScript origin (plus the deployed frontend origin when applicable). The implementation must then define how the public client ID is configured, verify ID-token signature, issuer, audience, expiry, and verified email on the server, and issue the application's own JWT. Never put a Google client secret in the frontend.
 
-## Verify the vertical slice
+</details>
 
-1. Register at `/register`, then log in at `/login`.
-2. Create a learning goal from the dashboard.
-3. On the goal details page, add study tasks with optional due dates or choose **Generate study material**.
-4. The generated lesson opens with objectives, sections, worked examples, takeaways, and estimated study time. Use **Saved lessons** on the goal page to reopen persisted lessons after navigating away or refreshing.
-5. Mark a task complete from the goal page or dashboard. Dashboard counts and recent activity refresh from the API.
-6. Reload the browser and sign in again; goals, tasks, and generated lessons are stored in MySQL.
-7. Open Swagger UI to inspect the API. Protected endpoints require the `Bearer` token returned by registration/login.
+## End-to-End Verification
 
-All learning-goal, task, and lesson reads/updates are scoped to the authenticated student's email. Passwords are BCrypt-hashed, tokens are signed using the environment-provided JWT secret, and task completion timestamps are persisted. Lesson structured content is stored as MySQL JSON.
+1. Register at `/register` with email and password, then sign in at `/login`.
+2. From the dashboard, create a learning goal.
+3. On the goal page, add a study task with an optional due date or select **Generate study material**.
+4. Open the generated lesson and review its objectives, sections, worked examples, takeaways, and estimated study time. Return to the goal page and use **Saved lessons** to reopen it.
+5. Mark a task complete from the dashboard or goal page; confirm dashboard metrics and recent activity reflect the change.
+6. Reload the browser and sign in again; confirm goals, tasks, and generated lessons remain available from MySQL.
+7. Open Swagger UI to inspect the API. Protected endpoints require the app's `Bearer` JWT.
 
 ## Lesson API
 
-- `POST /api/learning-goals/{goalId}/lessons/generate` — generate and persist one lesson for the owned goal.
-- `GET /api/learning-goals/{goalId}/lessons` — list the student's saved lessons for an owned goal.
-- `GET /api/lessons/{lessonId}` — reopen a saved lesson owned by the authenticated student.
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/learning-goals/{goalId}/lessons/generate` | Generate and persist a lesson for a goal owned by the authenticated student. |
+| `GET` | `/api/learning-goals/{goalId}/lessons` | List saved lessons for an owned goal. |
+| `GET` | `/api/lessons/{lessonId}` | Retrieve a saved lesson owned by the authenticated student. |
 
-The generate button is disabled while a generation request is active, preventing accidental repeated clicks from the UI.
+Lesson endpoints require authentication. The generate button is disabled while a request is active to prevent accidental repeated requests from the UI.
 
-## Known limitations
+## Known Limitations
 
-- Lesson generation requires a valid Gemini API key, outbound network access, and model/API quota; tests use mocked provider responses and do not make real Gemini requests.
-- A generation currently creates a new saved lesson each time the user requests one; intentional re-generation is not deduplicated.
-- Lesson text is rendered as plain text (not trusted HTML/markdown), which keeps model output inert but does not provide rich markdown formatting.
+- Google OAuth 2.0 sign-in, Google ID-token verification, and account linking are not currently implemented; authentication is email/password only.
+- AI generation depends on an available configured provider. Gemini fallback requires a valid API key, network access, and available model/API quota; Ollama is configured as the primary provider.
+- Each lesson-generation request creates a new saved lesson; regeneration is not deduplicated.
+- Lesson text is rendered as plain text rather than rich Markdown.
+- Deployment and cloud infrastructure directories are scaffolding; this repository does not provision AWS resources.
 
-## Tests
+## Builds & Roadmap
 
-From the repository root:
+Run these commands when you want to validate a change:
 
 ```powershell
 mvn -f backend\pom.xml verify
@@ -121,12 +144,6 @@ npm test -- --watch=false
 npm run build
 ```
 
-Backend integration tests use an in-memory H2 database in PostgreSQL compatibility mode and mocked Gemini responses; production/local app persistence uses PostgreSQL. The CI workflow runs backend verification, frontend tests, and a production frontend build.
+Backend tests use an in-memory H2 database in PostgreSQL compatibility mode. **Local and production application persistence use MySQL 8.4**; H2 is test-only. The CI workflow runs backend verification, frontend tests, and a production frontend build.
 
-## DevOps learning setup
-
-See [DEVOPS.md](./DEVOPS.md) for the AWS-oriented enterprise-style repository layout and a solo practice roadmap. The infrastructure and deployment directories are scaffolding only; no AWS resources are provisioned by this repository yet.
-
-## Product wireframes
-
-See [docs/design/wireframes.md](./docs/design/wireframes.md) for the full learning flow, screen layouts, responsive behavior, and current feature mapping.
+For the solo AWS/DevOps practice roadmap, see [DEVOPS.md](DEVOPS.md). For current routes, screen layouts, and feature mapping, see the [product wireframes](docs/design/wireframes.md).
