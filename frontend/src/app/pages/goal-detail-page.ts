@@ -3,8 +3,16 @@ import { DatePipe, LowerCasePipe } from '@angular/common';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
-import { forkJoin } from 'rxjs';
-import { LearningGoal, LearningLesson, StudyTask, TaskType } from '../core/models';
+import { TimeoutError, forkJoin, timeout } from 'rxjs';
+import {
+  CreateTaskRequest,
+  LearningGoal,
+  LearningLesson,
+  StudyTask,
+  TaskPriority,
+  TaskType,
+  UpdateTaskRequest,
+} from '../core/models';
 import { LearningService } from '../core/learning.service';
 import { ErrorMessageComponent } from '../shared/error-message';
 import { LoadingStateComponent } from '../shared/loading-state';
@@ -69,6 +77,37 @@ import { TaskItemComponent } from '../shared/task-item';
           }
         </section>
 
+        <section class="form-card compact-card smart-todo-panel">
+          <p class="eyebrow">A little help from your AI coach</p>
+          <h2>Generate Smart Todos</h2>
+          <p class="muted">Turn this goal into clear, prioritized next steps.</p>
+          <form [formGroup]="smartTodoForm" (ngSubmit)="generateSmartTodos()">
+            <label class="field-label" for="smartTodoFocus">What should the plan focus on? <span class="optional">(optional)</span></label>
+            <textarea id="smartTodoFocus" formControlName="focusNote" rows="2" maxlength="1000"
+                      placeholder="Focus on past-year problems or break down weak areas"></textarea>
+            <div class="smart-todo-actions">
+              <div>
+                <label class="field-label" for="smartTodoCount">Number of tasks</label>
+                <select id="smartTodoCount" formControlName="maxTasks">
+                  <option [ngValue]="3">3 tasks</option>
+                  <option [ngValue]="4">4 tasks</option>
+                  <option [ngValue]="5">5 tasks</option>
+                  <option [ngValue]="6">6 tasks</option>
+                </select>
+              </div>
+              <button class="button button-primary" type="submit"
+                      [disabled]="generatingSmartTodos || smartTodoForm.invalid"
+                      [attr.aria-busy]="generatingSmartTodos">
+                {{ generatingSmartTodos ? 'Planning…' : '✨ Generate Smart Todos' }}
+              </button>
+            </div>
+          </form>
+          @if (generatingSmartTodos) {
+            <p class="smart-todo-status" role="status">Creating prioritized tasks for this goal…</p>
+          }
+          @if (smartTodoError) { <app-error-message [message]="smartTodoError" /> }
+        </section>
+
         @if (editing) {
           <section class="form-card compact-card">
             <h2>Edit goal details</h2>
@@ -112,6 +151,13 @@ import { TaskItemComponent } from '../shared/task-item';
                   <option value="REVIEW">Review</option><option value="ASSIGNMENT">Assignment</option>
                 </select>
               </div>
+              <div><label class="field-label" for="taskPriority">Priority</label>
+                <select id="taskPriority" formControlName="priority">
+                  <option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option>
+                </select>
+              </div>
+              </div>
+              <div class="form-row">
               <div><label class="field-label" for="minutes">Minutes</label>
                 <input id="minutes" type="number" min="1" max="1440" formControlName="estimatedMinutes">
               </div>
@@ -131,7 +177,8 @@ import { TaskItemComponent } from '../shared/task-item';
           @if (tasks.length) {
             <div class="task-list task-list-card">
               @for (task of tasks; track task.id) {
-                <app-task-item [task]="task" (completionChange)="toggleTask($event)" />
+                <app-task-item [task]="task" (completionChange)="toggleTask($event)"
+                               (priorityChange)="updateTaskPriority($event)" />
               }
             </div>
           } @else {
@@ -161,12 +208,19 @@ export class GoalDetailPage implements OnInit {
     taskType: ['STUDY' as TaskType, Validators.required],
     estimatedMinutes: [25, [Validators.required, Validators.min(1), Validators.max(1440)]],
     dueDate: [''],
+    priority: ['MEDIUM' as TaskPriority, Validators.required],
+  });
+  readonly smartTodoForm = this.fb.group({
+    focusNote: ['', Validators.maxLength(1000)],
+    maxTasks: [4, [Validators.required, Validators.min(3), Validators.max(6)]],
   });
   goal: LearningGoal | null = null;
   tasks: StudyTask[] = [];
   loading = true;
   savingGoal = false;
   savingTask = false;
+  generatingSmartTodos = false;
+  smartTodoError = '';
   generatingLesson = false;
   loadingLessons = true;
   lessons: LearningLesson[] = [];
@@ -200,7 +254,7 @@ export class GoalDetailPage implements OnInit {
           lessons: this.learning.lessons(this.goalId),
         }).subscribe({
           next: ({ tasks, lessons }) => {
-            this.tasks = tasks;
+            this.tasks = this.sortTasks(tasks);
             this.lessons = lessons;
           },
           error: (error: HttpErrorResponse) => {
@@ -240,16 +294,46 @@ export class GoalDetailPage implements OnInit {
     if (this.taskForm.invalid || this.savingTask) return;
     this.savingTask = true;
     const value = this.taskForm.getRawValue();
-    this.learning.createTask(this.goalId, { ...value, dueDate: value.dueDate || null }).subscribe({
+    const request: CreateTaskRequest = { ...value, dueDate: value.dueDate || null };
+    this.learning.createTask(this.goalId, request).subscribe({
       next: (task) => {
-        this.tasks = [...this.tasks, task];
-        this.taskForm.reset({ title: '', description: '', taskType: 'STUDY', estimatedMinutes: 25, dueDate: '' });
+        this.tasks = this.sortTasks([...this.tasks, task]);
+        this.taskForm.reset({
+          title: '', description: '', taskType: 'STUDY', estimatedMinutes: 25,
+          dueDate: '', priority: 'MEDIUM',
+        });
       },
       error: (error: HttpErrorResponse) => {
         this.error = error.error?.detail ?? 'The task could not be added.';
         this.savingTask = false;
       },
       complete: () => { this.savingTask = false; },
+    });
+  }
+
+  generateSmartTodos(): void {
+    if (this.generatingSmartTodos || this.smartTodoForm.invalid) return;
+    this.generatingSmartTodos = true;
+    this.smartTodoError = '';
+    const { focusNote, maxTasks } = this.smartTodoForm.getRawValue();
+    const note = focusNote.trim();
+    this.learning.smartGenerateTasks(this.goalId, {
+      ...(note ? { focusNote: note } : {}),
+      maxTasks,
+    }).pipe(timeout({ first: 65_000 })).subscribe({
+      next: (createdTasks) => {
+        this.tasks = this.sortTasks([...this.tasks, ...createdTasks]);
+        this.smartTodoForm.controls.focusNote.reset('');
+      },
+      error: (error: unknown) => {
+        this.smartTodoError = error instanceof TimeoutError
+          ? 'Task generation is taking longer than expected. Please retry.'
+          : error instanceof HttpErrorResponse
+            ? error.error?.detail ?? 'Smart Todos could not be generated. Please try again.'
+            : 'Smart Todos could not be generated. Please try again.';
+        this.generatingSmartTodos = false;
+      },
+      complete: () => { this.generatingSmartTodos = false; },
     });
   }
 
@@ -264,6 +348,35 @@ export class GoalDetailPage implements OnInit {
       error: (error: HttpErrorResponse) => {
         this.tasks = prev;
         this.error = error.error?.detail ?? 'The task could not be updated.';
+      },
+    });
+  }
+
+  updateTaskPriority(change: { id: string; priority: TaskPriority }): void {
+    const task = this.tasks.find((item) => item.id === change.id);
+    if (!task || (task.priority ?? 'MEDIUM') === change.priority) return;
+    const previous = this.tasks;
+    this.tasks = this.sortTasks(this.tasks.map((item) =>
+      item.id === change.id ? { ...item, priority: change.priority } : item,
+    ));
+    const request: UpdateTaskRequest = {
+      title: task.title,
+      description: task.description ?? '',
+      taskType: task.taskType,
+      estimatedMinutes: task.estimatedMinutes,
+      dueDate: task.dueDate,
+      priority: change.priority,
+      aiGenerated: task.aiGenerated ?? false,
+    };
+    this.learning.updateTask(task.id, request).subscribe({
+      next: (updatedTask) => {
+        this.tasks = this.sortTasks(this.tasks.map((item) =>
+          item.id === updatedTask.id ? updatedTask : item,
+        ));
+      },
+      error: (error: HttpErrorResponse) => {
+        this.tasks = previous;
+        this.error = error.error?.detail ?? 'The task priority could not be updated.';
       },
     });
   }
@@ -295,5 +408,15 @@ export class GoalDetailPage implements OnInit {
         this.error = error.error?.detail ?? 'The goal could not be deleted.';
       },
     });
+  }
+
+  private sortTasks(tasks: StudyTask[]): StudyTask[] {
+    const priorityRank: Record<TaskPriority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    return [...tasks].sort((a, b) =>
+      Number(a.completed) - Number(b.completed)
+      || priorityRank[a.priority ?? 'MEDIUM'] - priorityRank[b.priority ?? 'MEDIUM']
+      || (a.dueDate ?? '9999-12-31').localeCompare(b.dueDate ?? '9999-12-31')
+      || a.createdAt.localeCompare(b.createdAt),
+    );
   }
 }

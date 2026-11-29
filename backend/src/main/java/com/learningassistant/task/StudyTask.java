@@ -44,6 +44,13 @@ public class StudyTask {
     @Column(name = "due_date")
     private LocalDate dueDate;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private TaskPriority priority = TaskPriority.MEDIUM;
+
+    @Column(name = "ai_generated", nullable = false)
+    private boolean aiGenerated;
+
     @Column(nullable = false)
     private boolean completed;
 
@@ -58,12 +65,21 @@ public class StudyTask {
 
     public StudyTask(LearningGoal learningGoal, String title, String description,
                      TaskType taskType, int estimatedMinutes, LocalDate dueDate) {
+        this(learningGoal, title, description, taskType, estimatedMinutes, dueDate,
+                TaskPriority.MEDIUM, false);
+    }
+
+    public StudyTask(LearningGoal learningGoal, String title, String description,
+                     TaskType taskType, int estimatedMinutes, LocalDate dueDate,
+                     TaskPriority priority, boolean aiGenerated) {
         this.learningGoal = learningGoal;
         this.title = title;
         this.description = description;
         this.taskType = taskType;
         this.estimatedMinutes = estimatedMinutes;
         this.dueDate = dueDate;
+        this.priority = priority == null ? TaskPriority.MEDIUM : priority;
+        this.aiGenerated = aiGenerated;
     }
 
     public UUID getId() { return id; }
@@ -73,17 +89,27 @@ public class StudyTask {
     public TaskType getTaskType() { return taskType; }
     public int getEstimatedMinutes() { return estimatedMinutes; }
     public LocalDate getDueDate() { return dueDate; }
+    public TaskPriority getPriority() { return priority; }
+    public boolean isAiGenerated() { return aiGenerated; }
     public boolean isCompleted() { return completed; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getCompletedAt() { return completedAt; }
 
     public void update(String title, String description, TaskType taskType,
                        int estimatedMinutes, LocalDate dueDate) {
+        update(title, description, taskType, estimatedMinutes, dueDate, TaskPriority.MEDIUM, false);
+    }
+
+    public void update(String title, String description, TaskType taskType,
+                       int estimatedMinutes, LocalDate dueDate, TaskPriority priority,
+                       boolean aiGenerated) {
         this.title = title;
         this.description = description;
         this.taskType = taskType;
         this.estimatedMinutes = estimatedMinutes;
         this.dueDate = dueDate;
+        this.priority = priority == null ? TaskPriority.MEDIUM : priority;
+        this.aiGenerated = aiGenerated;
     }
 
     public void setCompleted(boolean completed) {

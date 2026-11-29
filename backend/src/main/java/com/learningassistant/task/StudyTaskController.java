@@ -38,6 +38,15 @@ public class StudyTaskController {
         return tasks.create(email, goalId, request);
     }
 
+    @PostMapping("/learning-goals/{goalId}/tasks/smart-generate")
+    @ResponseStatus(HttpStatus.CREATED)
+    public List<TaskDtos.TaskResponse> smartGenerate(
+            @AuthenticationPrincipal(expression = "username") String email,
+            @PathVariable UUID goalId,
+            @Valid @RequestBody(required = false) TaskDtos.SmartGenerateRequest request) {
+        return tasks.smartGenerate(email, goalId, request);
+    }
+
     @PatchMapping("/tasks/{taskId}")
     public TaskDtos.TaskResponse update(@AuthenticationPrincipal(expression = "username") String email,
                                         @PathVariable UUID taskId,

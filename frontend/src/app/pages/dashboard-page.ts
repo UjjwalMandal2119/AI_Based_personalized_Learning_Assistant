@@ -1,26 +1,82 @@
 import { Component, OnInit, inject } from '@angular/core';
 import { DatePipe, LowerCasePipe, PercentPipe } from '@angular/common';
+import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
-import { AiRecommendation, DailyBrief, Dashboard, StudyTask } from '../core/models';
+import { TimeoutError, timeout } from 'rxjs';
+import {
+  AiRecommendation,
+  CreateTaskRequest,
+  DailyBrief,
+  Dashboard,
+  StudyTask,
+  TaskPriority,
+  UpdateTaskRequest,
+} from '../core/models';
 import { LearningService } from '../core/learning.service';
 import { DashboardCardComponent } from '../shared/dashboard-card';
 import { ErrorMessageComponent } from '../shared/error-message';
-import { LoadingStateComponent } from '../shared/loading-state';
 import { TaskItemComponent } from '../shared/task-item';
+
+const DASHBOARD_REQUEST_TIMEOUT_MS = 15_000;
+const AI_REQUEST_TIMEOUT_MS = 65_000;
 
 @Component({
   standalone: true,
-  imports: [DatePipe, LowerCasePipe, PercentPipe, RouterLink, DashboardCardComponent,
-    ErrorMessageComponent, LoadingStateComponent, TaskItemComponent],
+  imports: [DatePipe, LowerCasePipe, PercentPipe, ReactiveFormsModule, RouterLink,
+    DashboardCardComponent, ErrorMessageComponent, TaskItemComponent],
   template: `
     <main class="page-shell" id="main-content">
-      @if (loading) {
-        <app-loading-state />
-      } @else if (error) {
-        <app-error-message [message]="error" />
-        <button class="button button-secondary" style="margin-top:1rem" (click)="load()">Try again</button>
-      } @else if (dashboard; as data) {
+      @if (!dashboard && loading) {
+        <section class="dashboard-skeleton" aria-label="Loading dashboard" aria-busy="true">
+          <div class="skeleton-welcome" aria-hidden="true">
+            <span class="skeleton-bar skeleton-eyebrow"></span>
+            <span class="skeleton-bar skeleton-welcome-title"></span>
+            <span class="skeleton-bar skeleton-welcome-copy"></span>
+          </div>
+          <div class="skeleton-stats-grid" aria-hidden="true">
+            @for (metric of [0, 1, 2, 3]; track metric) {
+              <article class="skeleton-card skeleton-metric">
+                <span class="skeleton-bar skeleton-metric-label"></span>
+                <span class="skeleton-bar skeleton-metric-value"></span>
+                <span class="skeleton-bar skeleton-metric-note"></span>
+              </article>
+            }
+          </div>
+          <div class="skeleton-dashboard-columns" aria-hidden="true">
+            <div class="skeleton-main-stack">
+              <article class="skeleton-card skeleton-goals">
+                <span class="skeleton-bar skeleton-card-title"></span>
+                <span class="skeleton-bar skeleton-list-row"></span>
+                <span class="skeleton-bar skeleton-list-row"></span>
+              </article>
+              <article class="skeleton-card skeleton-activity">
+                <span class="skeleton-bar skeleton-card-title"></span>
+                <span class="skeleton-bar skeleton-list-row"></span>
+              </article>
+            </div>
+            <aside class="skeleton-card skeleton-focus">
+              <h2>Today's Focus</h2>
+              @for (task of [0, 1, 2]; track task) {
+                <span class="skeleton-bar skeleton-focus-task"></span>
+              }
+            </aside>
+          </div>
+        </section>
+      }
+
+      @if (refreshing && dashboard) {
+        <p class="dashboard-refresh-status" role="status">Refreshing your learning space…</p>
+      }
+      @if (error) {
+        <section class="dashboard-error-banner" role="alert">
+          <p>{{ error }}</p>
+          <button class="button button-secondary button-small" type="button" (click)="load()" [disabled]="loading">
+            Retry
+          </button>
+        </section>
+      }
+      @if (dashboard; as data) {
 
         <!-- Welcome row -->
         <section class="welcome-row">
@@ -57,6 +113,15 @@ import { TaskItemComponent } from '../shared/task-item';
         </section>
 
         <!-- Daily Learning Brief -->
+        @if (briefError) {
+          <section class="dashboard-error-banner brief-error-banner" role="alert">
+            <p>{{ briefError }}</p>
+            <button class="button button-secondary button-small" type="button"
+                    (click)="retryDailyBrief()" [disabled]="loadingBrief">
+              Retry
+            </button>
+          </section>
+        }
         @if (dailyBrief; as brief) {
           <section class="daily-brief" aria-label="Daily learning brief">
             <div class="brief-header">
@@ -93,7 +158,7 @@ import { TaskItemComponent } from '../shared/task-item';
               </div>
             }
           </section>
-        } @else if (!loadingBrief && dashboard && dashboard.activeGoals.length) {
+        } @else if (!loadingBrief && !briefError && dashboard && dashboard.activeGoals.length) {
           <section class="daily-brief brief-empty" aria-label="Daily learning brief">
             <div class="brief-inner">
               <p class="muted">Your personalized daily brief is ready to generate.</p>
@@ -218,7 +283,8 @@ import { TaskItemComponent } from '../shared/task-item';
               @if (data.recentActivity.length) {
                 <div class="task-list">
                   @for (task of data.recentActivity; track task.id) {
-                    <app-task-item [task]="task" (completionChange)="toggleTask($event)" />
+                    <app-task-item [task]="task" (completionChange)="toggleTask($event)"
+                                   (priorityChange)="updateTaskPriority($event)" />
                   }
                 </div>
               } @else {
@@ -231,10 +297,55 @@ import { TaskItemComponent } from '../shared/task-item';
 
             <!-- Today's focus -->
             <app-dashboard-card title="Today's focus">
+              <form class="quick-todo-form" [formGroup]="quickTaskForm" (ngSubmit)="quickAddTask()">
+                <div class="quick-todo-fields">
+                  <div>
+                    <label class="field-label" for="quickTodoGoal">Learning goal</label>
+                    <select id="quickTodoGoal" formControlName="goalId" [disabled]="!data.activeGoals.length">
+                      @if (!data.activeGoals.length) {
+                        <option value="">Create a goal first</option>
+                      } @else {
+                        @for (goal of data.activeGoals; track goal.id) {
+                          <option [value]="goal.id">{{ goal.title }}</option>
+                        }
+                      }
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="quickTodoTitle">Task</label>
+                    <input id="quickTodoTitle" formControlName="title" maxlength="160"
+                           placeholder="Add a quick study task">
+                  </div>
+                  <div>
+                    <label class="field-label" for="quickTodoPriority">Priority</label>
+                    <select id="quickTodoPriority" formControlName="priority">
+                      <option value="HIGH">High</option>
+                      <option value="MEDIUM">Medium</option>
+                      <option value="LOW">Low</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="quick-todo-actions">
+                  <button class="button button-primary button-small" type="submit"
+                          [disabled]="quickTaskForm.invalid || savingQuickTask || !data.activeGoals.length"
+                          [attr.aria-busy]="savingQuickTask">
+                    {{ savingQuickTask ? 'Adding…' : '＋ Add Todo' }}
+                  </button>
+                  <button class="button button-secondary button-small" type="button"
+                          (click)="generateQuickPlan()"
+                          [disabled]="generatingQuickPlan || !quickTaskForm.controls.goalId.value"
+                          [attr.aria-busy]="generatingQuickPlan">
+                    {{ generatingQuickPlan ? 'Planning…' : '✨ AI Plan' }}
+                  </button>
+                </div>
+              </form>
+              @if (quickTodoError) { <app-error-message [message]="quickTodoError" /> }
+              @if (quickTodoStatus) { <p class="quick-todo-status" role="status">{{ quickTodoStatus }}</p> }
               @if (data.tasksDueToday.length) {
                 <div class="task-list">
                   @for (task of data.tasksDueToday; track task.id) {
-                    <app-task-item [task]="task" (completionChange)="toggleTask($event)" />
+                    <app-task-item [task]="task" (completionChange)="toggleTask($event)"
+                                   (priorityChange)="updateTaskPriority($event)" />
                   }
                 </div>
               } @else {
@@ -250,7 +361,8 @@ import { TaskItemComponent } from '../shared/task-item';
               @if (data.upcomingTasks.length) {
                 <div class="task-list">
                   @for (task of data.upcomingTasks; track task.id) {
-                    <app-task-item [task]="task" (completionChange)="toggleTask($event)" />
+                    <app-task-item [task]="task" (completionChange)="toggleTask($event)"
+                                   (priorityChange)="updateTaskPriority($event)" />
                   }
                 </div>
               } @else {
@@ -370,13 +482,26 @@ import { TaskItemComponent } from '../shared/task-item';
 })
 export class DashboardPage implements OnInit {
   private readonly learning = inject(LearningService);
-  dashboard: Dashboard | null = null;
-  dailyBrief: DailyBrief | null = null;
-  loading = true;
+  private readonly fb = inject(FormBuilder).nonNullable;
+  readonly quickTaskForm = this.fb.group({
+    goalId: ['', Validators.required],
+    title: ['', [Validators.required, Validators.maxLength(160)]],
+    priority: ['MEDIUM' as TaskPriority, Validators.required],
+  });
+  dashboard: Dashboard | null = this.learning.cachedDashboard();
+  dailyBrief: DailyBrief | null = this.learning.cachedDailyBrief();
+  loading = this.dashboard === null;
+  refreshing = false;
   error = '';
+  briefError = '';
+  private briefGenerationFailed = false;
   recError = '';
   generatingRec = false;
-  loadingBrief = false;
+  savingQuickTask = false;
+  generatingQuickPlan = false;
+  quickTodoError = '';
+  quickTodoStatus = '';
+  loadingBrief = this.dailyBrief === null;
   readonly today = new Date();
 
   get progress(): number {
@@ -389,35 +514,83 @@ export class DashboardPage implements OnInit {
   }
 
   load(): void {
-    this.loading = true;
+    this.loading = this.dashboard === null;
+    this.refreshing = true;
     this.error = '';
-    this.learning.dashboard().subscribe({
-      next: (dashboard) => { this.dashboard = dashboard; },
-      error: (error: HttpErrorResponse) => {
-        this.error = error.error?.detail ?? 'Your dashboard could not be loaded. Please try again.';
-        this.loading = false;
+    this.learning.dashboard().pipe(
+      timeout({ first: DASHBOARD_REQUEST_TIMEOUT_MS }),
+    ).subscribe({
+      next: (dashboard) => {
+        this.dashboard = dashboard;
+        const selectedGoalId = this.quickTaskForm.controls.goalId.value;
+        if (!dashboard.activeGoals.some((goal) => goal.id === selectedGoalId)) {
+          this.quickTaskForm.controls.goalId.setValue(dashboard.activeGoals[0]?.id ?? '');
+        }
       },
-      complete: () => { this.loading = false; },
+      error: (error: unknown) => {
+        this.error = this.getRequestError(
+          error,
+          'Your dashboard could not be loaded. Check your connection and retry.',
+        );
+        this.loading = false;
+        this.refreshing = false;
+      },
+      complete: () => {
+        this.loading = false;
+        this.refreshing = false;
+      },
     });
     this.loadDailyBrief();
   }
 
   loadDailyBrief(): void {
     this.loadingBrief = true;
-    this.learning.dailyBrief().subscribe({
+    this.briefError = '';
+    this.briefGenerationFailed = false;
+    this.learning.dailyBrief().pipe(
+      timeout({ first: DASHBOARD_REQUEST_TIMEOUT_MS }),
+    ).subscribe({
       next: (brief) => { this.dailyBrief = brief; },
-      error: () => { this.dailyBrief = null; },
-      complete: () => { this.loadingBrief = false; }
+      error: (error: unknown) => {
+        this.briefError = this.getRequestError(
+          error,
+          'Your daily brief could not be loaded. Check your connection and retry.',
+        );
+        this.loadingBrief = false;
+      },
+      complete: () => { this.loadingBrief = false; },
     });
   }
 
   refreshDailyBrief(): void {
     this.loadingBrief = true;
-    this.learning.refreshDailyBrief().subscribe({
-      next: (brief) => { this.dailyBrief = brief; },
-      error: () => {},
+    this.briefError = '';
+    this.briefGenerationFailed = false;
+    this.learning.refreshDailyBrief().pipe(
+      timeout({ first: AI_REQUEST_TIMEOUT_MS }),
+    ).subscribe({
+      next: (brief) => {
+        this.dailyBrief = brief;
+        this.briefGenerationFailed = false;
+      },
+      error: (error: unknown) => {
+        this.briefError = this.getRequestError(
+          error,
+          'Your daily brief could not be generated. Please retry.',
+        );
+        this.briefGenerationFailed = true;
+        this.loadingBrief = false;
+      },
       complete: () => { this.loadingBrief = false; }
     });
+  }
+
+  retryDailyBrief(): void {
+    if (this.briefGenerationFailed) {
+      this.refreshDailyBrief();
+    } else {
+      this.loadDailyBrief();
+    }
   }
 
   toggleTask(change: { id: string; completed: boolean }): void {
@@ -443,23 +616,158 @@ export class DashboardPage implements OnInit {
     });
   }
 
+  quickAddTask(): void {
+    if (this.quickTaskForm.invalid || this.savingQuickTask || !this.dashboard) return;
+    const { goalId, title, priority } = this.quickTaskForm.getRawValue();
+    if (!goalId || !title.trim()) return;
+    this.savingQuickTask = true;
+    this.quickTodoError = '';
+    this.quickTodoStatus = '';
+    const request: CreateTaskRequest = {
+      title: title.trim(),
+      description: '',
+      taskType: 'STUDY',
+      estimatedMinutes: 25,
+      dueDate: this.localDate(new Date()),
+      priority,
+      aiGenerated: false,
+    };
+    this.learning.createTask(goalId, request).subscribe({
+      next: (task) => {
+        if (this.dashboard) {
+          this.dashboard = {
+            ...this.dashboard,
+            remainingTasks: this.dashboard.remainingTasks + 1,
+            tasksDueToday: this.sortTasks([...this.dashboard.tasksDueToday, task]),
+          };
+        }
+        this.quickTaskForm.reset({ goalId, title: '', priority: 'MEDIUM' });
+        this.quickTodoStatus = 'Todo added to Today’s Focus.';
+      },
+      error: (error: unknown) => {
+        this.quickTodoError = this.getRequestError(error, 'The todo could not be added. Please retry.');
+        this.savingQuickTask = false;
+      },
+      complete: () => { this.savingQuickTask = false; },
+    });
+  }
+
+  generateQuickPlan(): void {
+    const goalId = this.quickTaskForm.controls.goalId.value;
+    if (!goalId || this.generatingQuickPlan) return;
+    this.generatingQuickPlan = true;
+    this.quickTodoError = '';
+    this.quickTodoStatus = '';
+    this.learning.smartGenerateTasks(goalId, { maxTasks: 4 }).pipe(
+      timeout({ first: AI_REQUEST_TIMEOUT_MS }),
+    ).subscribe({
+      next: (tasks) => {
+        this.quickTodoStatus = `${tasks.length} Smart Todo${tasks.length === 1 ? '' : 's'} added to your plan.`;
+        this.load();
+      },
+      error: (error: unknown) => {
+        this.quickTodoError = this.getRequestError(error, 'Smart Todos could not be generated. Please retry.');
+        this.generatingQuickPlan = false;
+      },
+      complete: () => { this.generatingQuickPlan = false; },
+    });
+  }
+
+  updateTaskPriority(change: { id: string; priority: TaskPriority }): void {
+    if (!this.dashboard) return;
+    const task = [
+      ...this.dashboard.tasksDueToday,
+      ...this.dashboard.upcomingTasks,
+      ...this.dashboard.recentActivity,
+    ].find((item) => item.id === change.id);
+    if (!task || (task.priority ?? 'MEDIUM') === change.priority) return;
+    const previous = this.dashboard;
+    const replacePriority = (items: StudyTask[]): StudyTask[] =>
+      items.map((item) => item.id === change.id ? { ...item, priority: change.priority } : item);
+    this.dashboard = {
+      ...previous,
+      tasksDueToday: this.sortTasks(replacePriority(previous.tasksDueToday)),
+      upcomingTasks: this.sortTasks(replacePriority(previous.upcomingTasks)),
+      recentActivity: replacePriority(previous.recentActivity),
+    };
+    const request: UpdateTaskRequest = {
+      title: task.title,
+      description: task.description ?? '',
+      taskType: task.taskType,
+      estimatedMinutes: task.estimatedMinutes,
+      dueDate: task.dueDate,
+      priority: change.priority,
+      aiGenerated: task.aiGenerated ?? false,
+    };
+    this.learning.updateTask(task.id, request).subscribe({
+      next: (updatedTask) => {
+        if (!this.dashboard) return;
+        const replaceUpdated = (items: StudyTask[]): StudyTask[] =>
+          items.map((item) => item.id === updatedTask.id ? updatedTask : item);
+        this.dashboard = {
+          ...this.dashboard,
+          tasksDueToday: this.sortTasks(replaceUpdated(this.dashboard.tasksDueToday)),
+          upcomingTasks: this.sortTasks(replaceUpdated(this.dashboard.upcomingTasks)),
+          recentActivity: replaceUpdated(this.dashboard.recentActivity),
+        };
+      },
+      error: (error: HttpErrorResponse) => {
+        this.dashboard = previous;
+        this.error = error.error?.detail ?? 'The task priority could not be updated.';
+      },
+    });
+  }
+
   refreshRecommendation(): void {
     if (this.generatingRec) return;
     this.generatingRec = true;
     this.recError = '';
-    this.learning.generateRecommendation().subscribe({
+    this.learning.generateRecommendation().pipe(
+      timeout({ first: AI_REQUEST_TIMEOUT_MS }),
+    ).subscribe({
       next: (rec: AiRecommendation) => {
         if (this.dashboard) {
           this.dashboard = { ...this.dashboard, aiRecommendation: rec };
         }
       },
-      error: (error: HttpErrorResponse) => {
-        this.recError = error.status === 204
-          ? 'No recommendation available yet. Add a learning goal to get started.'
-          : (error.error?.detail ?? 'The recommendation could not be generated. Please try again.');
+      error: (error: unknown) => {
+        if (error instanceof HttpErrorResponse && error.status === 204) {
+          this.recError = 'No recommendation available yet. Add a learning goal to get started.';
+        } else {
+          this.recError = this.getRequestError(
+            error,
+            'The recommendation could not be generated. Please try again.',
+          );
+        }
         this.generatingRec = false;
       },
       complete: () => { this.generatingRec = false; },
     });
+  }
+
+  private getRequestError(error: unknown, fallback: string): string {
+    if (error instanceof TimeoutError) {
+      return 'This is taking longer than expected. Check your connection and retry.';
+    }
+    if (error instanceof HttpErrorResponse) {
+      return error.error?.detail ?? fallback;
+    }
+    return fallback;
+  }
+
+  private sortTasks(tasks: StudyTask[]): StudyTask[] {
+    const priorityRank: Record<TaskPriority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    return [...tasks].sort((a, b) =>
+      priorityRank[a.priority ?? 'MEDIUM'] - priorityRank[b.priority ?? 'MEDIUM']
+      || (a.dueDate ?? '9999-12-31').localeCompare(b.dueDate ?? '9999-12-31')
+      || a.createdAt.localeCompare(b.createdAt),
+    );
+  }
+
+  private localDate(date: Date): string {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
   }
 }

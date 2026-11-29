@@ -38,7 +38,7 @@ public class DashboardService {
     public DashboardDtos.DashboardResponse getDashboard(String email) {
         Student student = students.findByEmail(email)
                 .orElseThrow(() -> new ResourceNotFoundException("Student"));
-        List<StudyTask> allTasks = tasks.findAllByLearningGoal_Student_EmailOrderByDueDateAsc(email);
+        List<StudyTask> allTasks = tasks.findAllForStudentSmartOrder(email);
         LocalDate today = LocalDate.now();
 
         List<TaskDtos.TaskResponse> dueToday = allTasks.stream()

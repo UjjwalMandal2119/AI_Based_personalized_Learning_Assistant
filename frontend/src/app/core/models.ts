@@ -8,6 +8,7 @@ export interface AuthResponse {
 export type ProficiencyLevel = 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED';
 export type GoalStatus = 'ACTIVE' | 'COMPLETED' | 'PAUSED';
 export type TaskType = 'STUDY' | 'PRACTICE' | 'REVIEW' | 'ASSIGNMENT';
+export type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
 
 export interface LearningGoal {
   id: string;
@@ -39,18 +40,24 @@ export interface StudyTask {
   taskType: TaskType;
   estimatedMinutes: number;
   dueDate: string | null;
+  priority?: TaskPriority;
+  aiGenerated?: boolean;
   completed: boolean;
   createdAt: string;
   completedAt: string | null;
 }
 
-export interface TaskRequest {
+export interface CreateTaskRequest {
   title: string;
   description: string;
   taskType: TaskType;
   estimatedMinutes: number;
   dueDate: string | null;
+  priority?: TaskPriority;
+  aiGenerated?: boolean;
 }
+
+export interface UpdateTaskRequest extends CreateTaskRequest {}
 
 export interface Dashboard {
   displayName: string;

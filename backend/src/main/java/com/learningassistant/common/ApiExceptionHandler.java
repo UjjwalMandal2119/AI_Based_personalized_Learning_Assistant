@@ -1,6 +1,7 @@
 package com.learningassistant.common;
 
 import com.learningassistant.lesson.LessonGenerationException;
+import com.learningassistant.task.SmartTodoGenerationException;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -27,6 +28,12 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(LessonGenerationException.class)
     ResponseEntity<ProblemDetail> handleLessonGeneration(LessonGenerationException exception) {
+        return ResponseEntity.status(exception.getStatus())
+                .body(problem(exception.getStatus(), exception.getMessage()));
+    }
+
+    @ExceptionHandler(SmartTodoGenerationException.class)
+    ResponseEntity<ProblemDetail> handleSmartTodoGeneration(SmartTodoGenerationException exception) {
         return ResponseEntity.status(exception.getStatus())
                 .body(problem(exception.getStatus(), exception.getMessage()));
     }

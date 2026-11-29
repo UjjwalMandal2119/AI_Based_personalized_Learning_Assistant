@@ -53,6 +53,7 @@ export class App {
 
   logout(): void {
     this.auth.logout();
+    this.learning.clearDashboardCache();
     void this.router.navigateByUrl('/login');
   }
 
