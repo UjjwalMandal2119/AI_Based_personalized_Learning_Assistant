@@ -48,6 +48,18 @@ Complete one stage at a time; keep the existing CI green before progressing.
 8. **Security and resilience** — add image/dependency/IaC scanning, threat-aware IAM boundaries, backup/restore drills for PostgreSQL, disaster-recovery notes, and cost review.
 9. **Promotion and cleanup** — promote the same immutable artifact through environments, require an explicit production approval, verify rollback, and destroy disposable resources after practice.
 
+## ECR publishing and runtime configuration
+
+`.github/workflows/deploy-ecr.yml` publishes backend and frontend images to ECR on manual dispatch or pushes to `main` that change their sources or the workflow. Configure these GitHub repository settings:
+
+- **Secret:** `AWS_ROLE_ARN` — IAM role trusted for this repository's GitHub Actions OIDC identity and scoped to ECR publishing.
+- **Variables:** `AWS_REGION` (defaults to `ap-south-1`), `ECR_BACKEND_REPO` (defaults to `disha-ai-backend`), and `ECR_FRONTEND_REPO` (defaults to `disha-ai-frontend`).
+
+Provide these runtime environment variables to the AWS containers; keep credentials in a managed secret store:
+
+- Backend: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `GEMINI_API_KEY`, and `CORS_ALLOWED_ORIGINS`.
+- Frontend: `BACKEND_ORIGIN` — the backend service URL reachable from Nginx (defaults to `http://backend:8080`).
+
 ## Solo guardrails
 
 - Start in an AWS sandbox account, set a budget alert, and use the smallest practical resources.

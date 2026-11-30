@@ -34,6 +34,7 @@
 ```
 Disha AI/
 ├── backend/
+│   ├── Dockerfile                # Multi-stage Java 21 image; non-root runtime + health check
 │   ├── src/main/java/com/learningassistant/
 │   │   ├── ai/                 # AI provider architecture + Coach services
 │   │   │   ├── AiProvider.java              # Interface for AI providers
@@ -61,9 +62,11 @@ Disha AI/
 │   │   └── task/               # Study tasks CRUD
 │   └── src/main/resources/
 │       ├── application.yml
-│       └── db/migration/mysql/  # Flyway migrations V1-V7
+│       └── db/migration/mysql/  # MySQL Flyway migrations V1-V10
 │
 ├── frontend/
+│   ├── Dockerfile                # Multi-stage Angular build served by Nginx
+│   ├── nginx.conf                # SPA routing, API/health proxy, compression and cache headers
 │   ├── src/app/
 │   │   ├── core/               # Services, models, guards, interceptors
 │   │   │   ├── models.ts                # All TypeScript interfaces
@@ -93,6 +96,9 @@ Disha AI/
 ├── infra/
 ├── ops/
 └── .github/
+    └── workflows/
+        ├── ci.yml
+        └── deploy-ecr.yml        # OIDC-authenticated ECR image publishing
 ```
 
 ## Database Schema (MySQL)
@@ -157,6 +163,7 @@ Disha AI/
 - BCrypt password hashing
 - Register/Login endpoints
 - Signal-based auth state in frontend with localStorage persistence
+- A 401 from a non-auth request clears dashboard caches, logs out, and redirects to `/login`; login/register errors are excluded.
 
 ## AI Architecture
 
@@ -256,6 +263,16 @@ AI_GEMINI_ENABLED=true
 - Recommendation cache: 6 hours
 - Dashboard loads AI recommendation asynchronously
 
+## Container and AWS Deployment
+
+- `docker-compose.yml` runs MySQL, the backend, and the Angular frontend. The frontend is exposed on `${FRONTEND_PORT:-80}`; the backend is also available on port 8080 for local development.
+- The production Angular build uses the same-origin API URL `/api`. Nginx serves the Angular browser bundle, falls back to `index.html` for client-side routes, and proxies `/api/` and `/actuator/health` to `BACKEND_ORIGIN` (default: `http://backend:8080`).
+- The backend image uses a Java 21 multi-stage build, runs as the non-root `spring` user, and has an Actuator health check. The frontend container has an HTTP health check; Compose waits for the backend health check before starting it.
+- `.github/workflows/deploy-ecr.yml` publishes both images on manual dispatch or matching pushes to `main`, tagging each with the commit SHA and `latest`. It uses GitHub OIDC; a missing `AWS_ROLE_ARN` causes a notice and a clean skip.
+- Configure GitHub secret `AWS_ROLE_ARN` and variables `AWS_REGION` (default `ap-south-1`), `ECR_BACKEND_REPO` (default `disha-ai-backend`), and `ECR_FRONTEND_REPO` (default `disha-ai-frontend`).
+- AWS runtime variables: backend `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `GEMINI_API_KEY`, and `CORS_ALLOWED_ORIGINS`; frontend `BACKEND_ORIGIN`. Store credentials in a managed secret store.
+- `DEVOPS.md` outlines Terraform and AWS EKS/Helm as the intended deployment path. Terraform resources and the Helm chart are still scaffolding; the ECR workflow publishes images but does not deploy them.
+
 ## Development Commands
 
 ### Backend
@@ -277,7 +294,7 @@ npm test           # vitest
 
 ### Docker
 ```powershell
-docker compose up -d postgres    # Database only
+docker compose up -d mysql       # Database only
 docker compose up --build -d     # All services
 ```
 
